@@ -80,7 +80,14 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/registrations" `
 ```
 
 ### Câu 2: Competing Consumers – cả 3 chương trình cùng đọc `shared_queue`
-1. Dừng 3 Consumer đang chạy và khởi động lại với profile `competing` (chuyển sang nghe chung `shared_queue`):
+1. Dừng các ứng dụng đang chạy, xóa 3 Durable Queue đã tạo từ Câu 1 trên RabbitMQ (vì Queue `durable` vẫn lưu trên Broker cho tới khi xóa) để trên UI chỉ còn duy nhất `shared_queue`:
+   ```powershell
+   $pair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("guest:guest"))
+   "email_queue","tuition_queue","schedule_queue" | ForEach-Object {
+     Invoke-RestMethod -Method Delete -Uri "http://localhost:15672/api/queues/%2F/$_" -Headers @{Authorization="Basic $pair"} -ErrorAction SilentlyContinue
+   }
+   ```
+2. Khởi động lại 3 Consumer **và** Publisher với profile `competing` (chỉ tạo và bind `shared_queue`, không tạo 3 Queue riêng):
    ```powershell
    # Terminal 1:
    .\mvnw.cmd -pl email-consumer spring-boot:run "-Dspring-boot.run.profiles=competing"
@@ -88,8 +95,10 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/registrations" `
    .\mvnw.cmd -pl tuition-consumer spring-boot:run "-Dspring-boot.run.profiles=competing"
    # Terminal 3:
    .\mvnw.cmd -pl schedule-consumer spring-boot:run "-Dspring-boot.run.profiles=competing"
+   # Terminal 4:
+   .\mvnw.cmd -pl registration-service spring-boot:run "-Dspring-boot.run.profiles=competing"
    ```
-2. Gửi liên tiếp 9 message (`MSG001`..`MSG009`):
+3. Gửi liên tiếp 9 message (`MSG001`..`MSG009`):
    ```powershell
    1..9 | ForEach-Object {
      $id = ("MSG{0:D3}" -f $_)
@@ -98,7 +107,11 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/registrations" `
        -Body "{`"notificationId`":`"$id`",`"studentId`":`"SV001`",`"courseId`":`"INT00$_`",`"credits`":3}"
    }
    ```
-3. Sau khi quan sát kết quả chia tải trên 3 terminal, dừng và khởi động lại 3 Consumer ở chế độ mặc định (không có profile `competing`).
+4. Sau khi quan sát kết quả chia tải trên 3 terminal, xóa `shared_queue` (nếu muốn UI sạch) và khởi động lại cả 4 ứng dụng ở chế độ mặc định (không có profile `competing`):
+   ```powershell
+   $pair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("guest:guest"))
+   Invoke-RestMethod -Method Delete -Uri "http://localhost:15672/api/queues/%2F/shared_queue" -Headers @{Authorization="Basic $pair"} -ErrorAction SilentlyContinue
+   ```
 
 ### Câu 3: Tắt Tuition Consumer, gửi 5 môn (14 tín chỉ = 7.000.000 VND), sau đó bật lại
 1. Tắt Terminal 2 (`tuition-consumer`).*(Nếu muốn tính từ 0 VND cho `SV_Q3`, dùng mã sinh viên `SV003` hoặc xóa thư mục `tuition-consumer/data` trước khi chạy).*
