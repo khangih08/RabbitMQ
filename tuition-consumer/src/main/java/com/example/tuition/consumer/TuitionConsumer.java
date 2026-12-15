@@ -22,15 +22,17 @@ public class TuitionConsumer {
     }
 
     /**
-     * Lắng nghe tuition_queue với chế độ Manual ACK.
-     * Chỉ gửi ACK lên RabbitMQ sau khi Transaction DB trong TuitionService đã commit thành công.
+     * Mặc định lắng nghe "tuition_queue", khi chạy profile "competing" sẽ chuyển sang "shared_queue".
+     * Sử dụng Manual ACK: chỉ gửi ACK lên RabbitMQ sau khi Transaction DB trong TuitionService đã commit thành công.
      */
     @RabbitListener(queues = "${app.consumer.queue:" + RabbitMQConfig.TUITION_QUEUE + "}")
     public void receive(
             CourseRegistrationEvent event,
             Channel channel,
-            @Header(AmqpHeaders.DELIVERY_TAG) long deliveryTag) throws IOException {
+            @Header(AmqpHeaders.DELIVERY_TAG) long deliveryTag,
+            @Header(AmqpHeaders.CONSUMER_QUEUE) String consumerQueue) throws IOException {
         try {
+            System.out.println("[TUITION CONSUMER | Queue: " + consumerQueue + "] Nhan thong bao: " + event.getNotificationId());
             tuitionService.processTuition(event);
             // Xác nhận (ACK) sau khi xử lý và lưu DB thành công
             channel.basicAck(deliveryTag, false);
@@ -45,4 +47,3 @@ public class TuitionConsumer {
         }
     }
 }
-

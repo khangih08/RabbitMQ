@@ -1,124 +1,110 @@
-# BÁO CÁO KẾT QUẢ THỰC HÀNH: MÔ HÌNH PUBLISHER–SUBSCRIBER VỚI RABBITMQ & SPRING AMQP
+# BÁO CÁO KẾT QUẢ THỰC HÀNH: MÔ HÌNH PUBLISHER–SUBSCRIBER VỚI RABBITMQ & JAVA SPRING BOOT (SPRING AMQP)
 
 ---
 
 ## Câu 1: Đăng ký một môn, cả 3 Subscriber có nhận được thông báo không?
 
-### 1. Kết quả kiểm thử
-**CÓ.** Khi gửi một sự kiện đăng ký môn học duy nhất (`MSG001`, sinh viên `SV001`, môn `INT001`, `3` tín chỉ) từ `registration-service`, cả ba chương trình nhận độc lập (`email-consumer`, `tuition-consumer`, `schedule-consumer`) đều nhận được bản sao của sự kiện và xử lý song song công việc riêng:
-- **Email Consumer:** In thông báo xác nhận gửi email cho `SV001` với mã `MSG001`, môn `INT001`.
-- **Tuition Consumer:** Tính học phí `3 x 500.000 = 1.500.000 VND`, lưu bản ghi `MSG001` vào bảng `processed_notifications` và cập nhật bảng `student_tuition`.
-- **Schedule Consumer:** Cập nhật danh sách môn học trong bộ nhớ của `SV001` thành `[INT001]`.
+Khi sinh viên đăng ký một môn học thành công, `registration-service` chỉ gửi một sự kiện JSON duy nhất lên **Fanout Exchange** `course_registration` thông qua `RabbitTemplate`. Nhờ ba Queue độc lập (`email_queue`, `tuition_queue`, `schedule_queue`) cùng được bind vào `course_registration`, RabbitMQ nhân bản (broadcast) sự kiện thành 3 bản sao độc lập nên cả 3 chương trình nhận (`email-consumer`, `tuition-consumer`, `schedule-consumer`) đều nhận được thông báo và xử lý song song công việc riêng.
 
-### 2. Giải thích kiến trúc RabbitMQ
-- `RegistrationPublisher` không gửi message trực tiếp tới bất kỳ Queue nào mà gửi lên **Fanout Exchange** `course_registration` (với `routingKey = ""`).
-- Đặc tính của **Fanout Exchange** là bỏ qua `routingKey` và **nhân bản (broadcast)** message tới tất cả các Queue đang có Binding với Exchange đó (`email_queue`, `tuition_queue`, `schedule_queue`).
-- Vì mỗi Subscriber lắng nghe trên một Queue độc lập của riêng mình, nên một message gốc từ Publisher được nhân bản thành 3 bản sao độc lập cho cả 3 Subscriber xử lý.
-
-### 3. Minh chứng thực tế
-- Kết quả trên Email Consumer:
-  ![Email Consumer](evidence/question-1/email.png)
-- Kết quả trên Tuition Consumer:
-  ![Tuition Consumer](evidence/question-1/tuition.png)
-- Kết quả trên Schedule Consumer:
-  ![Schedule Consumer](evidence/question-1/schedule.png)
-- Cấu hình Bindings trên RabbitMQ Management UI:
-  ![RabbitMQ Bindings](evidence/question-1/rabbitmq-bindings.png)
+### Minh chứng thực tế
+![Kết quả 3 Subscriber nhận thông báo độc lập ở Câu 1](evidence/question-1/q1-pubsub-terminals.png)
 
 ---
 
-## Câu 2: Nếu cả 3 chương trình cùng đọc một Queue thì chuyện gì xảy ra?
+## Câu 2: Nếu cả ba chương trình cùng đọc một hàng đợi thì chuyện gì xảy ra? Vì sao?
 
-### 1. Kết quả kiểm thử
-Khi chuyển cả 3 Consumer sang lắng nghe chung một Queue (`shared_queue`) được bind vào `course_registration` và gửi liên tiếp 9 message (`MSG001` → `MSG009`):
-- **Không một Consumer nào nhận đủ cả 9 message.**
-- Thay vào đó, 9 message được chia luân phiên cho 3 Consumer (ví dụ với `prefetch = 1`: mỗi Consumer chỉ nhận khoảng 3 message khác nhau, tổng số message cả 3 nhận cộng lại mới bằng 9).
-- Hệ quả nghiệp vụ: Sinh viên gửi 1 đăng ký nhưng lúc thì chỉ nhận được Email mà không được tính học phí/lịch học, lúc thì chỉ được tính học phí mà không có Email hoặc thời khóa biểu — **vi phạm mục tiêu của mô hình Publish/Subscribe**.
+Nếu cả ba chương trình cùng đọc từ một hàng đợi chung thì **mỗi thông báo đăng ký chỉ được giao cho đúng một chương trình** thay vì cả ba chương trình cùng nhận bản sao. Khi cấu hình cả ba subscriber chạy với profile `competing` để lắng nghe chung `shared_queue` và gửi 9 thông báo liên tiếp (`INT001` đến `INT009`), chương trình **Email** chỉ nhận được `INT001`, `INT004`, `INT007`, chương trình **Học phí** chỉ nhận `INT002`, `INT005`, `INT008` (tổng học phí chỉ tính thành `4500000 VND` thay vì `13500000 VND`), còn **Thời khóa biểu** chỉ nhận `INT003`, `INT006`, `INT009`.
 
-### 2. Giải thích kiến trúc RabbitMQ
-- Trong RabbitMQ, một Queue đóng vai trò là một hàng đợi công việc đơn lẻ: mỗi message nằm trong một Queue **chỉ được giao cho duy nhất một Consumer** đang kết nối tới Queue đó.
-- Khi nhiều Consumer cùng đọc một Queue, RabbitMQ tự động áp dụng mẫu **Competing Consumers (Work Queue)** với thuật toán phân phối **Round-Robin** (kết hợp `prefetch` để cân bằng tải).
-- Mô hình dùng chung một Queue phù hợp khi cần **nhân bản nhiều instance của cùng một service** (ví dụ 3 instance `EmailConsumer` cùng đọc `email_queue` để tăng tốc gửi email), nhưng **tuyệt đối không dùng chung một Queue cho các service khác nghiệp vụ**.
+Nguyên nhân là khi nhiều consumer gắn vào cùng một queue, RabbitMQ phân phối theo cơ chế **Competing Consumers** (cạnh tranh lấy việc), nên mỗi message sau khi được một consumer nhận và gọi `channel.basicAck(deliveryTag, false)` sẽ bị xóa khỏi queue. Trong lần chạy chụp ảnh này các message được chia `3/3/3` theo vòng tròn (Round-Robin) vì thông báo gửi tuần tự và các consumer đều cấu hình `spring.rabbitmq.listener.simple.prefetch=1` và xử lý xong trước khi message kế tiếp tới; tuy nhiên ở lần chạy thử gửi dồn dập (`250ms`/message), tỷ lệ thực tế bị lệch thành `4/2/3` do lần ghi H2 Database đầu tiên của `tuition-consumer` tốn thời gian hơn khiến `prefetch=1` chuyển lượt cho consumer đang rảnh — chứng tỏ Competing Consumers không đảm bảo luôn chia đều. Vì vậy mô hình Pub/Sub cho các nghiệp vụ khác nhau bắt buộc phải tách mỗi dịch vụ nhận ra một queue riêng.
 
-### 3. Minh chứng thực tế
-- Phân phối message theo cơ chế Competing Consumers trên 3 terminal:
-  ![Competing Consumers](evidence/question-2/competing-consumers.png)
+### Các bước kiểm thử
+1. Chạy cả ba subscriber (`email-consumer`, `tuition-consumer`, `schedule-consumer`) và `registration-service` với tham số `"-Dspring-boot.run.profiles=competing"` để cùng kết nối vào `shared_queue`.
+2. Gửi liên tiếp 9 thông báo đăng ký từ `INT001` đến `INT009` (`3` tín chỉ, sinh viên `SV001`).
+3. Quan sát danh sách môn học và `Ma thong bao` ở từng terminal.
+4. Sau khi kiểm thử, xóa `shared_queue` và dừng profile `competing` để khôi phục kiến trúc 3 queue riêng.
 
----
+### Kết quả thực tế
+- Tổng cộng 9 thông báo gửi đi không bị trùng lặp giữa ba consumer, mỗi mã thông báo UUID chỉ xuất hiện ở duy nhất một terminal:
+  - **Email (`email-consumer`) nhận 3 môn:** `INT001` (`bf3e53b1-25fa-426b-a910-9d7b48ded0f6`), `INT004` (`cba4ca68-5e95-4a80-b592-afc9f11aeeb8`), `INT007` (`71ffb71d-a139-489f-bf04-7698e8105ffe`).
+  - **Học phí (`tuition-consumer`) nhận 3 môn:** `INT002` (`58d22111-6c85-47e0-91e8-79e17d6bc7c4`), `INT005` (`b7b7577b-9704-44a1-bfc2-095b3132848c`), `INT008` (`23906c96-748f-4f6e-88a4-b3992b013f4b`), tổng học phí chỉ đạt `4500000 VND`.
+  - **Thời khóa biểu (`schedule-consumer`) nhận 3 môn:** `INT003` (`0da2c77c-a55e-4600-81fd-b4232f4de2ea`), `INT006` (`74f3ef87-cae1-4042-ba5f-aae4d12714d1`), `INT009` (`fd4271f0-3a60-4cee-8f57-9f5b3990eb90`).
 
-## Câu 3: Tắt Tuition Consumer, đăng ký 5 môn rồi bật lại. Có nhận đủ 5 message không?
-
-### 1. Kết quả kiểm thử
-**CÓ.** Khi tắt `tuition-consumer` và giữ `email-consumer`, `schedule-consumer` hoạt động bình thường, sau đó gửi 5 sự kiện đăng ký môn (`INT001`: 3 TC, `INT002`: 2 TC, `INT003`: 4 TC, `INT004`: 3 TC, `INT005`: 2 TC):
-1. `email-consumer` và `schedule-consumer` xử lý ngay lập tức cả 5 sự kiện (không bị ảnh hưởng bởi việc `tuition-consumer` đang tắt).
-2. Trên RabbitMQ Management UI, `tuition_queue` lưu giữ đầy đủ **5 message ở trạng thái `Ready`**.
-3. Ngay khi khởi động lại `tuition-consumer`, ứng dụng nhận đủ cả 5 message theo thứ tự và tính tổng học phí chính xác bằng **14 tín chỉ × 500.000 = 7.000.000 VND**.
-
-### 2. Giải thích kiến trúc RabbitMQ
-Khả năng lưu giữ và phục hồi message khi Consumer offline dựa trên sự kết hợp của 3 cơ chế:
-1. **Durable Queue (`durable = true`):** Đảm bảo định nghĩa (metadata) của `tuition_queue` tồn tại bền vững trên Broker kể cả khi không có Consumer nào đang kết nối hoặc khi RabbitMQ khởi động lại.
-2. **Persistent Message (`DeliveryMode = PERSISTENT / 2`):** `Jackson2JsonMessageConverter` trong Spring AMQP mặc định đánh dấu message là persistent để RabbitMQ ghi nội dung message xuống đĩa thay vì chỉ giữ trên RAM. *(Lưu ý: Durable Queue và Persistent Message bổ sung cho nhau — Queue durable mà message transient thì khởi động lại Broker vẫn mất message; ngược lại message persistent đặt trong non-durable queue thì mất cả queue lẫn message khi Broker restart).*
-3. **Cơ chế ACK (`Manual ACK`):** Message chỉ bị xóa khỏi `tuition_queue` sau khi Consumer xử lý xong và gửi tín hiệu `basicAck` về cho RabbitMQ. Khi Consumer đang tắt, chưa có ACK nào được gửi nên 5 message vẫn nằm an toàn ở trạng thái `Ready`.
-
-### 3. Minh chứng thực tế
-- Hàng đợi `tuition_queue` giữ 5 message ở trạng thái `Ready` khi Consumer offline:
-  ![Queue Ready 5 Messages](evidence/question-3/queue-ready-5-messages.png)
-- `tuition-consumer` nhận đủ 5 message và tính tổng học phí `7.000.000 VND` sau khi bật lại:
-  ![Tuition After Restart](evidence/question-3/tuition-after-restart.png)
+![Kết quả 3 consumer cùng đọc shared_queue ở Câu 2](evidence/question-2/competing-consumers.png)
 
 ---
 
-## Câu 4: Muốn thêm chương trình Thống kê sĩ số có phải sửa Registration Service không?
+## Câu 3: Tắt Học phí, đăng ký 5 môn rồi bật lại: Học phí có nhận đủ 5 không? Nếu mất thì sửa thế nào?
 
-### 1. Kết quả kiểm thử
-**KHÔNG CẦN SỬA `registration-service`.**
-- Giữ nguyên hoàn toàn mã nguồn và tiến trình đang chạy của `registration-service`.
-- Khởi động thêm module `stats-consumer`: chương trình này tự khai báo `stats_queue` và tạo Binding nối vào `course_registration` (`FanoutExchange`).
-- Khi gửi 2 sự kiện đăng ký môn `INT001` từ `SV001` và `SV002`, `stats-consumer` tự động nhận cả 2 bản sao thông báo và in kết quả:
-  `Mon INT001 co 2 luot dang ky.`
+Khi tắt chương trình Học phí (`tuition-consumer`), gửi 5 môn đăng ký rồi bật lại, **Học phí vẫn nhận đủ cả 5 thông báo và không bị mất môn nào**. Trong kiểm thử thực tế, chỉ cho chạy `email-consumer`, `schedule-consumer` và `registration-service`, tắt `tuition-consumer` rồi gửi 5 môn của `SV001`: `INT001` (3 tín chỉ), `INT002` (2 tín chỉ), `INT003` (4 tín chỉ), `INT004` (3 tín chỉ), `INT005` (2 tín chỉ). Trên RabbitMQ Management UI, `email_queue` và `schedule_queue` đã xử lý hết (`Ready: 0`), còn `tuition_queue` (có cờ `D` durable) giữ nguyên **5 message ở trạng thái `Ready`**; khi khởi động lại `tuition-consumer`, chương trình nhận lần lượt đủ 5 môn, tính tổng học phí `7000000 VND` và đưa `tuition_queue` về `0` nhờ `channel.basicAck`.
 
-### 2. Giải thích kiến trúc RabbitMQ
-- Mô hình Publish/Subscribe với Fanout Exchange tạo ra tính **Loose Coupling (liên kết lỏng)** hoàn toàn giữa Publisher và các Subscriber:
-  - Publisher chỉ biết duy nhất tên Exchange (`course_registration`) và cấu trúc sự kiện (`CourseRegistrationEvent`), hoàn toàn không biết có bao nhiêu Queue hay những Subscriber nào đang lắng nghe phía sau.
-  - Khi cần mở rộng hệ thống (thêm dịch vụ Thống kê, Audit Log, Push Notification...), dịch vụ mới chỉ cần tự tạo Queue riêng và bind vào Fanout Exchange hiện có. Hệ thống tuân thủ chặt chẽ nguyên lý **Open/Closed Principle (OCP)**: mở rộng tính năng mới mà không phải sửa đổi mã nguồn thành phần phát sự kiện.
+Trường hợp bị mất thông báo thường xảy ra nếu `tuition_queue` chưa được khai báo và bind vào exchange trước khi publisher gửi (consumer chưa từng chạy mà publisher lại không khai báo topology thông qua `RabbitAdmin` / `Declarables`), hoặc nếu dùng non-durable queue / non-persistent message khi broker bị khởi động lại, hoặc bật `AcknowledgeMode.NONE` (auto-ack phía broker) khi consumer bị sập giữa chừng. Cần phân biệt rõ việc **tắt consumer** (message vẫn nằm trong queue trên broker đang chạy) với việc **khởi động lại broker** (khi đó mới cần `durable = true` trên Queue và `MessageDeliveryMode.PERSISTENT` mặc định của `Jackson2JsonMessageConverter`; và ngay cả khi bật đủ các cờ này cùng Manual ACK vẫn chỉ giảm thiểu rủi ro mất dữ liệu chứ không đảm bảo tuyệt đối 100% trong mọi sự cố phần cứng hoặc khoảng thời gian trước khi RabbitMQ kịp fsync xuống đĩa, trừ khi kết hợp thêm Publisher Confirms và Quorum Queues).
 
-### 3. Minh chứng thực tế
-- Kết quả đếm lượt đăng ký trên `stats-consumer`:
-  ![Stats Consumer](evidence/question-4/stats-consumer.png)
-- Binding mới của `stats_queue` trên RabbitMQ Management UI:
-  ![New Subscriber Binding](evidence/question-4/new-subscriber-binding.png)
+### Các bước kiểm thử
+1. Đảm bảo `tuition_queue` (`durable = true`) đã tồn tại và bind vào `course_registration` (đã được đảm bảo bởi `RabbitMQConfig` và `PublisherConfig` khai báo `AmqpAdmin.initialize()` ngay khi khởi động).
+2. Dừng `tuition-consumer`, chỉ chạy `email-consumer`, `schedule-consumer` và `registration-service`.
+3. Gửi 5 môn của `SV001`: `INT001` (3 TC), `INT002` (2 TC), `INT003` (4 TC), `INT004` (3 TC), `INT005` (2 TC).
+4. Kiểm tra trang **Queues and Streams** trên RabbitMQ Management UI (`http://localhost:15672/#/queues`).
+5. Khởi động lại `.\mvnw.cmd -pl tuition-consumer spring-boot:run` và kiểm tra lại trạng thái queue bằng `docker exec rabbit rabbitmqctl list_queues`.
 
----
+### Kết quả thực tế
+- Trên RabbitMQ Management UI, `tuition_queue` hiển thị cờ bền vững (`D`), `Ready: 5`, `Unacked: 0`, `Total: 5` (trong khi `email_queue` và `schedule_queue` đều có `Ready: 0`).
+- Sau khi bật lại `tuition-consumer`, chương trình nhận đủ cả 5 mã thông báo (`d42d63d5-e604-41ba-961b-08301752cc1f`, `9d524eee-2b9b-4f5a-82cd-df1c3f68ca17`, `b02d004a-08a0-460c-8295-a6b870316c09`, `1e719042-cfd3-4707-92a6-4b1d34798b8c`, `e4015597-1939-4308-a7ee-b90c61a3dfcc`), cộng dồn học phí qua từng bước từ `1500000` lên `2500000`, `4500000`, `6000000` và chốt ở **`7000000 VND`**.
+- Lệnh `docker exec rabbit rabbitmqctl list_queues name durable messages_ready messages_unacknowledged` xác nhận `tuition_queue` còn `0` message ready và `0` unacknowledged.
 
-## Câu 5: Nếu một `notification_id` được gửi hai lần, học phí có bị cộng hai lần không?
+![RabbitMQ Management UI hiển thị tuition_queue đang giữ 5 message Ready](evidence/question-3/queue-ready-5-messages.png)
 
-### 1. Kết quả kiểm thử
-**KHÔNG BỊ CỘNG HAI LẦN.**
-- **Lần 1:** Gửi message có `notificationId = "MSG001"` (`SV001`, `INT001`, `3` tín chỉ) → `tuition-consumer` tính và lưu tổng học phí của `SV001` là **1.500.000 VND**, đồng thời ghi `MSG001` vào bảng `processed_notifications`.
-- **Lần 2:** Gửi lại message có cùng `notificationId = "MSG001"` → `tuition-consumer` phát hiện `MSG001` đã tồn tại trong `processed_notifications`, in cảnh báo bỏ qua message trùng lặp và gửi `ACK` để giải phóng message khỏi Queue. Tổng học phí của `SV001` vẫn giữ nguyên **1.500.000 VND**.
-- **Lần 3 (sau khi tắt và bật lại `tuition-consumer`):** Do H2 Database chạy ở chế độ **lưu file bền vững** (`jdbc:h2:file:./data/tuition-db`), lịch sử `processed_notifications` không bị mất khi khởi động lại ứng dụng. Gửi `MSG001` lần thứ ba vẫn được phát hiện trùng và tổng học phí tiếp tục giữ nguyên **1.500.000 VND**.
-
-### 2. Giải thích kiến trúc & Cơ chế Idempotency
-Trong hệ thống phân tán dùng Message Broker, cơ chế truyền tin phổ biến là **At-least-once delivery** (một message có thể được gửi lại nếu mạng chập chờn trước khi ACK về tới Broker, hoặc do phía client/publisher retry). Do đó Consumer xử lý tài chính bắt buộc phải thiết kế **Idempotent Consumer** (xử lý 1 lần hay N lần cùng một thông báo đều cho ra trạng thái dữ liệu như nhau):
-1. **Bảng khử trùng (`processed_notifications`):** Đặt `notification_id` làm **PRIMARY KEY** (`UNIQUE`, `NOT NULL`).
-2. **Xử lý nguyên tử (`@Transactional`):** Việc kiểm tra tồn tại, ghi nhận `notification_id` (`saveAndFlush`) và cộng dồn `total_tuition` trong bảng `student_tuition` diễn ra trong **cùng một Database Transaction**. Nếu có lỗi ở bất kỳ bước nào, cả hai bảng cùng rollback; nếu hai luồng xử lý đồng thời cùng một `notification_id`, ràng buộc khóa chính của DB sẽ chặn luồng thứ hai (`DataIntegrityViolationException`).
-3. **Manual ACK sau khi Commit:** `TuitionConsumer` chỉ gọi `channel.basicAck` sau khi phương thức `@Transactional` của `TuitionService` hoàn tất và commit xuống đĩa thành công.
-
-### 3. Minh chứng thực tế
-- Log phát hiện và bỏ qua message trùng `notificationId` trên `tuition-consumer`:
-  ![Duplicate Message](evidence/question-5/duplicate-message.png)
-- Dữ liệu hai bảng `PROCESSED_NOTIFICATIONS` và `STUDENT_TUITION` trên H2 Console:
-  ![Tuition Database](evidence/question-5/tuition-database.png)
+![Terminal khi bật lại tuition-consumer xử lý đủ 5 môn và xác nhận queue về 0](evidence/question-3/tuition-after-restart.png)
 
 ---
 
-## Tổng kết
+## Câu 4: Muốn thêm chương trình Thống kê sĩ số từng môn, có phải sửa chương trình Đăng ký không?
 
-| Câu hỏi | Nội dung kiểm chứng | Kết luận |
-|---|---|---|
-| Câu 1 | 1 sự kiện → 3 Subscriber độc lập | Cả 3 Subscriber đều nhận và xử lý độc lập nhờ Fanout Exchange + 3 Queue riêng |
-| Câu 2 | 3 Consumer dùng chung `shared_queue` | Xảy ra Competing Consumers (chia tải Round-Robin), mỗi message chỉ 1 Consumer nhận |
-| Câu 3 | Consumer offline khi có 5 đăng ký mới | Nhận đủ 5 message (7.000.000 VND) khi bật lại nhờ Durable Queue + Persistent Message + ACK |
-| Câu 4 | Thêm `stats-consumer` thống kê sĩ số | Hoàn toàn không cần sửa `registration-service` nhờ tính Loose Coupling của Pub/Sub |
-| Câu 5 | Gửi trùng `notification_id` nhiều lần | Học phí không bị cộng trùng nhờ bảng `processed_notifications` (PK) + `@Transactional` |
+**Không cần sửa chương trình Đăng ký (`registration-service`).** Để kiểm chứng, giữ nguyên toàn bộ mã nguồn `registration-service` (kiểm tra bằng `Select-String` xác nhận không chứa bất kỳ tham chiếu nào tới `stats`), tạo module độc lập `stats-consumer` tự khai báo `@Bean Queue("stats_queue", true)` và bind trực tiếp vào cùng `FanoutExchange` `course_registration`. Khi dùng chính API của `registration-service` cũ gửi hai lượt đăng ký môn `INT001` cho `SV001` và `SV002`, cả `stats-consumer` lẫn `email-consumer` đều nhận được bản sao thông báo với cùng mã sự kiện (`47746a74-388c-4a92-95cd-71f83a4ed2ce` và `38e02efc-3bb1-49fe-818d-63edd23d235f`), giúp thống kê sĩ số môn `INT001` tăng từ `1` lên `2 sinh vien (SV001, SV002)`.
 
+Nhờ kiến trúc Publish/Subscribe tách rời Publisher và Subscriber thông qua Fanout Exchange, `RegistrationPublisher` chỉ cần biết tên Exchange `course_registration` mà không cần biết có bao nhiêu Queue hay chương trình nào đang lắng nghe phía sau. Trong phạm vi demo này, `StatsConsumer` sử dụng `Set<String>` (`LinkedHashSet` đồng bộ hóa trong `ConcurrentHashMap`) trên RAM để đếm số `studentId` khác nhau theo từng môn trong phiên chạy, tránh đếm trùng sĩ số khi cùng một sinh viên gửi lại thông báo cho cùng một môn học thay vì chỉ đếm số lượng sự kiện thô.
+
+### Các bước kiểm thử
+1. Kiểm tra mã nguồn `registration-service` vẫn giữ nguyên và chỉ publish tới `RabbitMQConfig.EXCHANGE` (`course_registration`).
+2. Khởi chạy `stats-consumer` cùng với `email-consumer` và `registration-service`.
+3. Gửi hai yêu cầu đăng ký môn `INT001` (3 tín chỉ) cho `SV001` và `SV002` qua `POST http://localhost:8080/api/registrations`.
+4. Quan sát output ở cả hai subscriber, kiểm tra bảng Bindings của Exchange `course_registration` trên RabbitMQ UI và dọn `stats_queue` sau khi kiểm thử.
+
+### Kết quả thực tế
+- Lệnh `Get-ChildItem registration-service\src -Recurse -Filter *.java | Select-String -Pattern 'stats'` không trả về kết quả nào.
+- `stats-consumer` nhận được `47746a74-388c-4a92-95cd-71f83a4ed2ce` (`SV001` → `Mon INT001: si so 1 sinh vien (SV001)`) và `38e02efc-3bb1-49fe-818d-63edd23d235f` (`SV002` → `Mon INT001: si so 2 sinh vien (SV001, SV002)`).
+- `email-consumer` cũng nhận song song cả hai thông báo với đúng hai mã UUID trên.
+- Trên RabbitMQ Management UI, Exchange `course_registration` tự động có thêm binding tới `stats_queue` bên cạnh 3 queue ban đầu.
+
+![Kiểm thử thêm stats-consumer mà không sửa registration-service ở Câu 4](evidence/question-4/stats-consumer.png)
+
+![Binding của stats_queue tự động gắn vào Fanout Exchange course_registration trên RabbitMQ UI](evidence/question-4/new-subscriber-binding.png)
+
+---
+
+## Câu 5: Một thông báo bị gửi 2 lần: Học phí có bị cộng 2 lần không? Sửa thế nào?
+
+Nếu chương trình Học phí chỉ lấy `credits * 500000` rồi cộng thẳng vào tổng mỗi khi nhận message thì khi cùng một thông báo bị gửi 2 lần, **học phí chắc chắn bị cộng 2 lần**. Ở giai đoạn tái hiện lỗi khi chạy `tuition-consumer` với profile `naive` (`app.tuition.idempotency-enabled=false` — tắt kiểm tra trùng), khi gửi cùng mã `dup-demo-001` (`SV001`, `INT001`, `3` tín chỉ) hai lần liên tiếp, tổng học phí bị tăng sai từ `1500000 VND` lên `3000000 VND`.
+
+Để sửa lỗi, `tuition-consumer` cài đặt cơ chế **Idempotency** bằng **H2 Database ở chế độ lưu file bền vững** (`jdbc:h2:file:./data/tuition-db;AUTO_SERVER=TRUE`) kết hợp Spring Data JPA:
+- Đặt `notification_id` làm **`@Id` (`PRIMARY KEY`)** trong bảng `processed_notifications`.
+- Thực hiện kiểm tra tồn tại, chèn `notification_id` (`saveAndFlush`) và cộng học phí vào bảng `student_tuition` trong cùng một **`@Transactional`** của `TuitionService` trước khi `TuitionConsumer` gọi `channel.basicAck(deliveryTag, false)`.
+- Nếu gặp lại `notification_id` đã tồn tại (hoặc hai luồng xử lý đồng thời vi phạm khóa chính ném `DataIntegrityViolationException`), chương trình bỏ qua không cộng học phí lần hai, in thông báo `[HOC PHI] Bo qua thong bao trung lap` và giữ nguyên tổng học phí `1500000 VND`, kể cả sau khi tắt `tuition-consumer` rồi bật lại và gửi tiếp lần thứ 3. Qua đó thấy rõ `acknowledge-mode=manual` và Manual ACK chỉ giúp bảo đảm giao nhận **at-least-once** (ít nhất một lần) chứ không tự mang lại xử lý nghiệp vụ **effectively-once** nếu thiếu cơ chế kiểm tra Idempotency ở phía Consumer.
+
+### Các bước kiểm thử
+1. **Giai đoạn tái hiện lỗi:** Xóa DB cũ, chạy `tuition-consumer` với profile `naive` (`"-Dspring-boot.run.profiles=naive"`), gửi đăng ký `{"notificationId":"dup-demo-001","studentId":"SV001","courseId":"INT001","credits":3}` hai lần liên tiếp.
+2. **Giai đoạn sau khi sửa:** Xóa `./data/tuition-db` cũ, chạy `tuition-consumer` ở chế độ mặc định (bật Idempotency) và gửi `dup-demo-001` lần 1 rồi lần 2.
+3. **Kiểm tra qua Restart & Database:** Dừng và khởi động lại `tuition-consumer`, sau đó gửi `dup-demo-001` lần 3 để kiểm tra khả năng chống trùng qua restart; đồng thời mở H2 Web Console (`http://localhost:8082/h2-console`) truy vấn hai bảng `PROCESSED_NOTIFICATIONS` và `STUDENT_TUITION`.
+
+### Kết quả thực tế
+- **Trước khi sửa (profile `naive`):** Cùng mã `dup-demo-001` gửi 2 lần khiến tổng học phí tăng sai từ `1500000 VND` thành `3000000 VND`.
+- **Sau khi sửa (Idempotency với H2 File DB + `@Transactional`):**
+  - **Lần 1 (`dup-demo-001`):** Cộng `1500000 VND`, `Tong hoc phi: 1500000 VND`.
+  - **Lần 2 (`dup-demo-001`):** In `[HOC PHI] Bo qua thong bao trung lap: dup-demo-001`, `Tong hoc phi hien tai: 1500000 VND`.
+  - **Sau khi tắt và bật lại `tuition-consumer`, nhận lần 3 (`dup-demo-001`):** Vẫn bỏ qua do `dup-demo-001` đã lưu bền vững trong file `./data/tuition-db.mv.db`, tổng học phí giữ nguyên `1500000 VND`.
+  - **Trên H2 Console:** Bảng `PROCESSED_NOTIFICATIONS` chỉ có đúng 1 bản ghi `dup-demo-001` và bảng `STUDENT_TUITION` ghi nhận `SV001 | 1500000`.
+
+![Giai đoạn tái hiện lỗi cộng trùng học phí trước khi bật Idempotency](evidence/question-5/naive-duplicate-bug.png)
+
+![Giai đoạn sau khi sửa chống trùng bằng H2 Database và kiểm tra qua restart](evidence/question-5/duplicate-message.png)
+
+![Dữ liệu thực tế hai bảng PROCESSED_NOTIFICATIONS và STUDENT_TUITION trên H2 Web Console](evidence/question-5/tuition-database.png)
